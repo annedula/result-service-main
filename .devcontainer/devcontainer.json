@@ -1,5 +1,5 @@
 {
-  "name": "Django Microservice Dev Container",
+  "name": "Django Result Microservice",
   "dockerComposeFile": "../compose.dev.yml",
   "service": "app",
   "workspaceFolder": "/workspace",
