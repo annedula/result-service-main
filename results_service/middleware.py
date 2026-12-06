@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 # <service_app>/middleware.py
 import jwt
 from django.conf import settings
