@@ -356,6 +356,7 @@ def student_history(request, student_id):
     results = [
         {
             "result_id": r.result_id,
+            "attempt_id": r.attempt_id, 
             "exam_id": r.exam_id,
             "exam_title": None,  # needs the Exam Service
             "term": None,  # needs the Exam Service
