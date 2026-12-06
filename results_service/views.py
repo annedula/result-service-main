@@ -100,9 +100,26 @@ def percentage_and_status(data, score, total, passing):
     return percentage, status
 
 
+def my_ids(request):
+    """Every id the logged-in user can be stored under: uid, user code, student number."""
+    claims = getattr(request, "auth_claims", None) or {}
+    ids = {request.user_id, request.user_code}
+    if claims.get("studentId"):
+        ids.add(str(claims["studentId"]))
+    return ids
+
+
 def can_view(request, student_id):
-    """Students may only see their own results (token uid must equal student_id)."""
-    return request.user_role.upper() != "STUDENT" or request.user_id == student_id
+    """Students may only see their own results."""
+    return request.user_role.upper() != "STUDENT" or student_id in my_ids(request)
+
+
+def exam_rows(request, exam_id):
+    """All results of an exam; instructors only see exams they own."""
+    rows = Result.objects.filter(exam_id=exam_id)
+    if request.user_role.upper() == "INSTRUCTOR":
+        rows = rows.filter(instructor_id__in=my_ids(request))
+    return rows
 
 
 def checked_breakdown(raw):
@@ -207,7 +224,34 @@ def create_result(request):
     )
 
 
-# ------------------------------------------------------------------ 2 + 6. /attempts/{attempt_id}/
+def result_json(result):
+    return {
+        "result_id": result.result_id,
+        "attempt_id": result.attempt_id,
+        "exam_id": result.exam_id,
+        "exam_title": None,  # needs the Exam Service
+        "student_id": result.student_id,
+        "score": result.score,
+        "total_points_possible": result.total_points_possible,
+        "percentage": result.percentage,
+        "passing_score": result.passing_score,
+        "status": result.status,
+        "time_accumulated_seconds": result.time_accumulated_seconds,
+        "submitted_at": iso(result.submitted_at),
+        "breakdown": [
+            {
+                "question_id": q["question_id"],
+                "order_number": n,
+                **{
+                    k: q[k]
+                    for k in ("points_earned", "points_possible", "is_correct", "feedback")
+                },
+            }
+            for n, q in enumerate(result.question_breakdown, start=1)
+        ],
+    }
+
+
 @endpoint({"GET": READERS, "PATCH": WRITERS})
 def attempt_result(request, attempt_id):
     if request.method == "PATCH":
@@ -218,39 +262,21 @@ def attempt_result(request, attempt_id):
         return JsonResponse({"error": "Result not found."}, status=404)
     if not can_view(request, result.student_id):
         return JsonResponse({"error": "Forbidden"}, status=403)
-    return JsonResponse(
-        {
-            "result_id": result.result_id,
-            "attempt_id": result.attempt_id,
-            "exam_id": result.exam_id,
-            "exam_title": None,  # needs the Exam Service
-            "student_id": result.student_id,
-            "score": result.score,
-            "total_points_possible": result.total_points_possible,
-            "percentage": result.percentage,
-            "passing_score": result.passing_score,
-            "status": result.status,
-            "time_accumulated_seconds": result.time_accumulated_seconds,
-            "submitted_at": iso(result.submitted_at),
-            "breakdown": [
-                {
-                    "question_id": q["question_id"],
-                    "order_number": n,
-                    **{
-                        k: q[k]
-                        for k in (
-                            "points_earned",
-                            "points_possible",
-                            "is_correct",
-                            "feedback",
-                        )
-                    },
-                }
-                for n, q in enumerate(result.question_breakdown, start=1)
-            ],
-        }
-    )
+    return JsonResponse(result_json(result))
 
+
+# NEW: student views their own result of one exam
+@endpoint({"GET": {"STUDENT"}})
+def my_exam_result(request, exam_id):
+    result = (
+        Result.objects.filter(exam_id=exam_id, student_id__in=my_ids(request))
+        .order_by("-submitted_at")
+        .first()
+    )
+    if result is None:
+        # Not graded yet (for example an essay still waiting for the instructor).
+        return JsonResponse({"error": "Result not available yet."}, status=404)
+    return JsonResponse(result_json(result))
 
 def update_result(request, attempt_id):
     data = json_body(request)
@@ -306,6 +332,8 @@ def update_result(request, attempt_id):
             )
 
         result.score, result.percentage, result.status = score, percentage, status
+        if "question_breakdown" in data:
+            result.question_breakdown = checked_breakdown(data["question_breakdown"])
         result.save()
 
     return JsonResponse(
@@ -351,7 +379,7 @@ def exam_results(request, exam_id):
         raise BadRequest(
             "The block filter is not supported yet (it needs student data from another service)."
         )
-    rows = Result.objects.filter(exam_id=exam_id)
+    rows = exam_rows(request, exam_id) 
     stats = rows.aggregate(
         total=Count("pk"),
         passed=Count("pk", filter=Q(status="PASSED")),
@@ -426,7 +454,7 @@ def export_exam_results(request, exam_id):
             "submitted_at",
         ]
     )
-    for r in Result.objects.filter(exam_id=exam_id).order_by(
+    for r in exam_rows(request, exam_id).order_by( 
         "student_id", "attempt_id"
     ):
         # lastname, firstname, program and year_level need other services, so they stay empty
